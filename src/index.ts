@@ -101,7 +101,7 @@ class BioRxivServer {
               },
               query: {
                 type: 'string',
-                description: 'Search keywords (for search_preprints — client-side filter against title/abstract)',
+                description: 'Keywords for search_preprints, or a title/abstract phrase within the requested page of published preprints.',
               },
               doi: {
                 type: 'string',
@@ -137,11 +137,11 @@ class BioRxivServer {
                 description: 'Time interval for stats: "m" (monthly) or "y" (yearly)',
               },
               cursor: {
-                type: 'number',
+                type: 'integer', minimum: 0,
                 description: 'Pagination offset (default 0)',
               },
               limit: {
-                type: 'number',
+                type: 'integer', minimum: 1, maximum: 100,
                 description: 'Maximum results to return (default 30)',
               },
             },
@@ -165,6 +165,7 @@ class BioRxivServer {
       }
 
       try {
+        this.validate(a);
         switch (a.method) {
           case 'search_preprints':
             return await this.searchPreprints(a);
@@ -206,20 +207,49 @@ class BioRxivServer {
     return new Date().toISOString().slice(0, 10);
   }
 
-  private daysAgo(n: number): string {
-    const d = new Date();
-    d.setDate(d.getDate() - n);
+  private daysAgo(n: number, end = this.today()): string {
+    const d = new Date(end);
+    d.setUTCDate(d.getUTCDate() - n);
     return d.toISOString().slice(0, 10);
   }
 
   // ---------------------------------------------------------------------------
-  // search_preprints — uses EuropePMC for fast keyword search, falls back to
-  // client-side filtering over bioRxiv date-range API if EuropePMC fails.
-  //
-  // EuropePMC indexes bioRxiv/medRxiv preprints and provides a proper search
-  // API (~0.1s) vs the old approach of downloading 300 preprints and filtering
-  // locally (~50s).
-  // ---------------------------------------------------------------------------
+  private validate(args: Record<string, unknown>) {
+    for (const [key, values] of Object.entries({ server: ['biorxiv', 'medrxiv'], interval: ['y', 'm'] })) {
+      if (args[key] !== undefined && !values.includes(args[key] as string)) throw new Error('Invalid ' + key);
+    }
+    for (const key of ['date_from', 'date_to']) {
+      const date = args[key];
+      if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
+        throw new Error('Invalid ' + key);
+      }
+    }
+    if (args.date_from && String(args.date_from) > String(args.date_to ?? this.today())) throw new Error('Invalid date range');
+    for (const [key, value] of Object.entries(args)) {
+      if (['limit', 'cursor'].includes(key)) {
+        if (typeof value !== 'number' || !Number.isSafeInteger(value) ||
+            (key === 'limit' ? value < 1 || value > 100 : value < 0)) throw new Error('Invalid ' + key);
+      } else if (typeof value !== 'string' || !value.trim()) {
+        throw new Error('Expected non-empty text for ' + key);
+      }
+    }
+  }
+
+  private collection(data: any, stats = false): any[] {
+    const message = data?.messages?.[0] ?? data?.messages;
+    if (message?.status && message.status !== 'ok') {
+      if (/^no (posts|articles|results) found$/i.test(message.status) &&
+          Array.isArray(data.collection) && data.collection.length === 0) return [];
+      throw new Error('bioRxiv: ' + message.status);
+    }
+    const rows = data?.collection ?? (stats && Object.entries(data ?? {}).find(
+      ([key, value]) => /statistics/i.test(key) && Array.isArray(value)
+    )?.[1]);
+    if (!Array.isArray(rows)) throw new Error('Invalid bioRxiv response');
+    return rows;
+  }
+
   private async searchPreprints(args: Record<string, unknown>) {
     const query = args.query as string;
     if (!query) throw new McpError(ErrorCode.InvalidParams, '"query" is required for search_preprints');
@@ -230,26 +260,22 @@ class BioRxivServer {
     const category = args.category as string | undefined;
     const limit = (args.limit as number) || 30;
 
-    // Try EuropePMC first (fast keyword search)
-    try {
-      const results = await this.searchViaEuropePMC(query, srv, limit, dateFrom, dateTo, category);
-      if (results.length > 0) {
+    // Europe PMC does not expose the native preprint category.
+    if (!category) {
+      try {
+        const { results, truncated } = await this.searchViaEuropePMC(query, srv, limit, dateFrom, dateTo);
         return this.ok({
-          query,
-          server: srv,
+          query, server: srv, source: 'Europe PMC',
           date_range: { from: dateFrom || 'all', to: dateTo || 'today' },
-          category: category || null,
-          count: results.length,
-          preprints: results,
+          category: null, truncated, count: results.length, preprints: results,
         });
+      } catch {
+        console.error('[bioRxiv] Europe PMC unavailable, trying native search');
       }
-    } catch (err) {
-      // EuropePMC failed, fall through to legacy approach
-      console.error(`[bioRxiv] EuropePMC search failed, using legacy: ${err}`);
     }
 
-    // Fallback: client-side keyword filter over bioRxiv date-range API
-    return this.searchPreprintsLegacy(query, srv, dateFrom || this.daysAgo(30), dateTo || this.today(), category, limit);
+    const end = dateTo || this.today();
+    return this.searchPreprintsLegacy(query, srv, dateFrom || this.daysAgo(30, end), end, category, limit);
   }
 
   private async searchViaEuropePMC(
@@ -258,11 +284,10 @@ class BioRxivServer {
     limit: number,
     dateFrom?: string,
     dateTo?: string,
-    category?: string,
-  ): Promise<any[]> {
+  ) {
     // Build EuropePMC query: keyword + preprint source + publisher filter
     const publisher = server === 'medrxiv' ? 'medRxiv' : 'bioRxiv';
-    let epQuery = `${query} (SRC:PPR AND PUBLISHER:"${publisher}")`;
+    let epQuery = `(${query}) AND (SRC:PPR AND PUBLISHER:"${publisher}")`;
 
     // Add date filter if specified
     if (dateFrom || dateTo) {
@@ -277,21 +302,26 @@ class BioRxivServer {
       + `&format=json&pageSize=${pageSize}&resultType=core`;
 
     const resp = await axios.get(url, { timeout: 15000 });
-    const results = resp.data?.resultList?.result || [];
+    const results = resp.data?.resultList?.result;
+    if (!Array.isArray(results)) throw new Error('Invalid Europe PMC response');
 
-    return results.map((r: any) => ({
+    const preprints = results.slice(0, limit).map((r: any) => ({
       doi: r.doi || '',
       title: (r.title || '').replace(/<\/?[^>]+>/g, ''),  // Strip HTML tags
       authors: r.authorString || '',
       date: r.firstPublicationDate || '',
-      category: category || '',
+      category: null,
       abstract: ((r.abstractText || '').replace(/<\/?[^>]+>/g, '')).slice(0, 500),
-      version: '1',
-      author_corresponding: (r.authorList?.author?.[0]?.fullName) || '',
-      author_corresponding_institution: r.affiliation || '',
+      version: r.version ?? null,
+      author_corresponding: null,
+      author_corresponding_institution: null,
       published: null,
       europepmc_id: r.id || '',
     }));
+    return {
+      results: preprints,
+      truncated: Number(resp.data.hitCount ?? results.length) > preprints.length,
+    };
   }
 
   private async searchPreprintsLegacy(
@@ -301,20 +331,29 @@ class BioRxivServer {
     const queryLower = query.toLowerCase();
     const matched: any[] = [];
     const maxPages = 3;
+    const normalise = (name: string) => name.toLowerCase().replace(/[-_\s]+/g, '_');
+    let cursor = 0;
+    let truncated = false;
 
     for (let page = 0; page < maxPages; page++) {
-      const cursor = page * 100;
       const resp = await this.api.get(
-        `/details/${srv}/${dateFrom}/${dateTo}/${cursor}/json`
+        ['/details', srv, dateFrom, dateTo, cursor, 'json'].join('/'),
+        { params: category ? { category: normalise(category) } : {} }
       );
 
-      const collection = resp.data?.collection || [];
-      if (collection.length === 0) break;
+      const collection = this.collection(resp.data);
+      if (collection.length === 0) {
+        truncated = false;
+        break;
+      }
+      const total = Number(resp.data.messages?.[0]?.total);
+      const pageEnd = cursor + collection.length;
+      const morePages = Number.isFinite(total) ? pageEnd < total : collection.length >= 100;
 
-      for (const p of collection) {
+      for (const [index, p] of collection.entries()) {
         const titleMatch = (p.title || '').toLowerCase().includes(queryLower);
         const abstractMatch = (p.abstract || '').toLowerCase().includes(queryLower);
-        const categoryMatch = !category || (p.category || '').toLowerCase() === category.toLowerCase();
+        const categoryMatch = !category || normalise(p.category || '') === normalise(category);
 
         if ((titleMatch || abstractMatch) && categoryMatch) {
           matched.push({
@@ -329,12 +368,17 @@ class BioRxivServer {
             author_corresponding_institution: p.author_corresponding_institution,
             published: p.published || null,
           });
-          if (matched.length >= limit) break;
+          if (matched.length >= limit) {
+            truncated = morePages || index + 1 < collection.length;
+            break;
+          }
         }
       }
 
       if (matched.length >= limit) break;
-      if (collection.length < 100) break;
+      cursor = pageEnd;
+      truncated = morePages;
+      if (!morePages) break;
     }
 
     return this.ok({
@@ -342,6 +386,8 @@ class BioRxivServer {
       server: srv,
       date_range: { from: dateFrom, to: dateTo },
       category: category || null,
+      source: 'native title/abstract substring search',
+      truncated,
       count: matched.length,
       preprints: matched,
     });
@@ -351,15 +397,16 @@ class BioRxivServer {
   // get_preprint_details
   // ---------------------------------------------------------------------------
   private async getPreprint(args: Record<string, unknown>) {
-    const doi = args.doi as string;
+    const doi = (args.doi as string | undefined)?.trim().replace(/^https?:\/\/doi\.org\//i, '');
+    if (doi && !/^10\.\d{4,9}\/[\w.-]+$/.test(doi)) throw new Error('Invalid preprint DOI');
     if (!doi) throw new McpError(ErrorCode.InvalidParams, '"doi" is required for get_preprint_details');
 
     const srv = (args.server as string) || 'biorxiv';
-    const resp = await this.api.get(`/details/${srv}/${doi}/json`);
-    const collection = resp.data?.collection || [];
+    const resp = await this.api.get(`/details/${srv}/${doi}/na/json`);
+    const collection = this.collection(resp.data);
 
     if (collection.length === 0) {
-      return this.ok({ doi, error: 'Preprint not found' });
+      throw new Error('Preprint not found');
     }
 
     // Return all versions
@@ -402,9 +449,10 @@ class BioRxivServer {
   // ---------------------------------------------------------------------------
   private async searchPublished(args: Record<string, unknown>) {
     const srv = (args.server as string) || 'biorxiv';
-    const dateFrom = (args.date_from as string) || this.daysAgo(30);
     const dateTo = (args.date_to as string) || this.today();
+    const dateFrom = (args.date_from as string) || this.daysAgo(30, dateTo);
     const publisher = args.publisher as string | undefined;
+    const query = (args.query as string | undefined)?.trim().toLowerCase();
     const limit = (args.limit as number) || 30;
     const cursor = (args.cursor as number) || 0;
 
@@ -412,12 +460,18 @@ class BioRxivServer {
       `/pubs/${srv}/${dateFrom}/${dateTo}/${cursor}/json`
     );
 
-    let collection = resp.data?.collection || [];
+    let collection = this.collection(resp.data);
+
+    if (query) {
+      collection = collection.filter((p: any) =>
+        [p.preprint_title, p.title, p.preprint_abstract].some(value =>
+          typeof value === 'string' && value.toLowerCase().includes(query)));
+    }
 
     // Client-side publisher filter
     if (publisher) {
       collection = collection.filter(
-        (p: any) => (p.published_doi || '').startsWith(publisher)
+        (p: any) => (p.published_doi || '').startsWith(publisher.replace(/\/$/, '') + '/')
       );
     }
 
@@ -435,6 +489,7 @@ class BioRxivServer {
       server: srv,
       date_range: { from: dateFrom, to: dateTo },
       publisher: publisher || null,
+      cursor,
       count: results.length,
       publications: results,
     });
@@ -444,7 +499,8 @@ class BioRxivServer {
   // search_by_funder
   // ---------------------------------------------------------------------------
   private async searchByFunder(args: Record<string, unknown>) {
-    const rorId = args.funder_ror_id as string;
+    const rorId = (args.funder_ror_id as string | undefined)?.replace(/^https?:\/\/ror\.org\//i, '');
+    if (rorId && !/^0[a-z0-9]{6}\d{2}$/.test(rorId)) throw new Error('Invalid ROR identifier');
     if (!rorId) throw new McpError(ErrorCode.InvalidParams, '"funder_ror_id" is required for search_by_funder');
 
     const srv = (args.server as string) || 'biorxiv';
@@ -457,7 +513,7 @@ class BioRxivServer {
       `/funder/${srv}/${dateFrom}/${dateTo}/${rorId}/${cursor}/json`
     );
 
-    const collection = (resp.data?.collection || []).slice(0, limit).map((p: any) => ({
+    const collection = this.collection(resp.data).slice(0, limit).map((p: any) => ({
       doi: p.doi,
       title: p.title,
       authors: p.authors,
@@ -482,8 +538,8 @@ class BioRxivServer {
   private async getContentStats(args: Record<string, unknown>) {
     const interval = (args.interval as string) || 'm';
 
-    const resp = await this.api.get(`/sum/${interval}/json`);
-    const collection = resp.data?.collection || [];
+    const resp = await this.api.get(`/sum/${interval}`);
+    const collection = this.collection(resp.data, true);
 
     return this.ok({
       interval: interval === 'y' ? 'yearly' : 'monthly',
@@ -499,8 +555,8 @@ class BioRxivServer {
     const interval = (args.interval as string) || 'm';
     const srv = (args.server as string) || 'biorxiv';
 
-    const resp = await this.api.get(`/usage/${interval}/${srv}/json`);
-    const collection = resp.data?.collection || [];
+    const resp = await this.api.get(`/usage/${interval}/${srv}`);
+    const collection = this.collection(resp.data, true);
 
     return this.ok({
       interval: interval === 'y' ? 'yearly' : 'monthly',

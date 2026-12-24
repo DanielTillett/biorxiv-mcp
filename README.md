@@ -168,3 +168,9 @@ Once configured, you can ask Claude:
 ## License
 
 MIT
+
+## Local development
+
+Use Node.js 26 or later. Run `npm ci`, then `npm test` to build and exercise the server offline over MCP stdio. Start it with `npm start`.
+
+Category searches and the fallback when Europe PMC is unavailable scan up to three native pages using a literal title or abstract substring. The default window is 30 days. Check `source`, `date_range` and `truncated` before treating the results as complete. Published preprint filters apply to the requested page.
