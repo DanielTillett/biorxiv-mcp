@@ -1,40 +1,70 @@
-# Unofficial bioRxiv MCP Server
+# Unofficial bioRxiv MCP server
 
-Model Context Protocol (MCP) server for accessing bioRxiv and medRxiv preprint servers (Cold Spring Harbor Laboratory). Provides access to 260,000+ preprints across 27 biological and 51 medical science categories.
+Find preprints, retrieve version histories and check publication links.
 
-## Features
+Keep the DOI and version with each result. A preprint and its journal article can differ.
 
-- **Single unified tool** (`biorxiv_info`) with 7 methods
-- No API key required — uses the public bioRxiv API
-- Keyword search with client-side filtering over date-range browsing
-- Full preprint metadata retrieval by DOI (all versions)
-- Published preprint tracking (preprint → journal mapping)
-- Funder search by ROR ID (NIH, NSF, Wellcome, etc.)
-- Content and usage statistics (submissions, views, downloads)
-- Subject category listings for both bioRxiv and medRxiv
+## Connect a client
 
-## Installation
+Use Node.js 26 or later. Run these commands in the repository directory.
 
-```bash
-cd biorxiv-mcp-server
-npm install
-npm run build
+```sh
+npm ci
+npm test
 ```
 
-## Usage
+Replace `/absolute/path/to` with the directory that contains your checkout. Add this entry to your client’s Model Context Protocol (MCP) configuration. The client starts the server over standard input and output.
 
 ```json
 {
   "mcpServers": {
-    "biorxiv-mcp-server": {
+    "biorxiv": {
       "command": "node",
-      "args": ["/path/to/biorxiv-mcp-server/build/index.js"]
+      "args": [
+        "/absolute/path/to/biorxiv-mcp/build/index.js"
+      ]
     }
   }
 }
 ```
 
-## Tool: biorxiv_info
+## Try a request
+
+Select `biorxiv_info` in your MCP client. Pass this JSON as the tool arguments.
+
+```json
+{
+  "method": "search_preprints",
+  "query": "human",
+  "date_from": "2025-03-21",
+  "date_to": "2025-03-28",
+  "limit": 1
+}
+```
+
+## Use with BioClaw
+
+Set `BIORXIV_MCP_SERVER_PATH` in BioClaw’s `.env` to the absolute path of this checkout. Run `npm run test:literature` from BioClaw to check the [whole suite](https://github.com/DanielTillett/bioclaw/blob/main/docs/servers.md). Prepare the other servers in the suite first.
+
+## Operation reference
+
+The server exposes 1 tool and 7 operations.
+
+### `biorxiv_info`
+
+Pass one of these values in `method`. Use `tools/list` to check the input schema. Each row shows the other fields in one example request. A dash means the example used only `method`.
+
+| Method | Example fields |
+| --- | --- |
+| `search_preprints` | `query`, `date_from`, `date_to`, `limit` |
+| `get_preprint_details` | `doi` |
+| `get_categories` | — |
+| `search_published_preprints` | `date_from`, `date_to`, `limit` |
+| `search_by_funder` | `funder_ror_id`, `date_from`, `date_to`, `limit` |
+| `get_content_statistics` | `server`, `interval` |
+| `get_usage_statistics` | `interval` |
+
+## Parameters for `biorxiv_info`
 
 Single unified tool with multiple methods accessed via the `method` parameter.
 
@@ -138,7 +168,7 @@ Get engagement statistics (views, downloads).
 }
 ```
 
-## Example Queries with Claude
+## Example requests
 
 Once configured, you can ask Claude:
 
@@ -150,14 +180,14 @@ Once configured, you can ask Claude:
 - "What are the monthly submission statistics for bioRxiv?"
 - "Search medRxiv for COVID-19 vaccine preprints"
 
-## Important Notes
+## Notes
 
 - **Preprints are NOT peer-reviewed** — results should not be cited as established fact
 - **Keyword search** is client-side (bioRxiv API only supports date-range browsing), so narrow date ranges improve relevance
 - **DOI format**: `10.1101/YYYY.MM.DD.NNNNNN` (bioRxiv prefix is always `10.1101`)
 - **Funder data** only available from April 10, 2025 onwards
 
-## Data Source
+## Data source
 
 - **Database**: bioRxiv / medRxiv (Cold Spring Harbor Laboratory)
 - **Preprints**: 260,000+ across biology and medicine
@@ -168,9 +198,3 @@ Once configured, you can ask Claude:
 ## License
 
 MIT
-
-## Local development
-
-Use Node.js 26 or later. Run `npm ci`, then `npm test` to build and exercise the server offline over MCP stdio. Start it with `npm start`.
-
-Category searches and the fallback when Europe PMC is unavailable scan up to three native pages using a literal title or abstract substring. The default window is 30 days. Check `source`, `date_range` and `truncated` before treating the results as complete. Published preprint filters apply to the requested page.
