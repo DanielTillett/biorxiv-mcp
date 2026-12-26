@@ -52,3 +52,7 @@ test('reports limited results on both sources and accepts an explicit empty page
   const funder = await call('search_by_funder', { funder_ror_id: '021nxhr62' });
   assert.equal(funder.count, 0);
 });
+
+test('does not fall back to a narrower search for an incomplete page', async () => {
+  await assert.rejects(call('search_preprints', { query: 'incomplete' }), /Invalid Europe PMC response/);
+});

@@ -2,6 +2,9 @@ import axios from 'axios';
 
 axios.defaults.adapter = async ({ url, params }) => {
   if (url.startsWith('https://www.ebi.ac.uk/')) {
+    if (new URL(url).searchParams.get('query').startsWith('(incomplete)')) {
+      return { data: { hitCount: 15, resultList: { result: [] } } };
+    }
     if (new URL(url).searchParams.get('query').startsWith('(many)')) {
       return { data: { hitCount: 8, resultList: { result: [{ title: 'Example' }] } } };
     }

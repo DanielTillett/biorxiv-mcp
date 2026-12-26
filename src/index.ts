@@ -269,7 +269,8 @@ class BioRxivServer {
           date_range: { from: dateFrom || 'all', to: dateTo || 'today' },
           category: null, truncated, count: results.length, preprints: results,
         });
-      } catch {
+      } catch (error) {
+        if (!axios.isAxiosError(error)) throw error;
         console.error('[bioRxiv] Europe PMC unavailable, trying native search');
       }
     }
@@ -303,7 +304,7 @@ class BioRxivServer {
 
     const resp = await axios.get(url, { timeout: 15000 });
     const results = resp.data?.resultList?.result;
-    if (!Array.isArray(results)) throw new Error('Invalid Europe PMC response');
+    if (!Array.isArray(results) || (!results.length && Number(resp.data.hitCount) > 0)) throw new Error('Invalid Europe PMC response');
 
     const preprints = results.slice(0, limit).map((r: any) => ({
       doi: r.doi || '',
