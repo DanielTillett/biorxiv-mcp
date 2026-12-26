@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { calls, callSignal } from './call-scope.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -58,6 +59,10 @@ class BioRxivServer {
         'User-Agent': 'BioRxiv-MCP-Server/1.0.0',
         'Accept': 'application/json',
       },
+    });
+    this.api.interceptors.request.use((config) => {
+      config.signal = callSignal(config.signal as AbortSignal | undefined);
+      return config;
     });
 
     this.setupToolHandlers();
@@ -151,7 +156,7 @@ class BioRxivServer {
       ],
     }));
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request: unknown) => {
+    this.server.setRequestHandler(CallToolRequestSchema, async (request: unknown, extra) => calls.run(extra.signal, async () => {
       const req = request as { params: { name: string; arguments?: Record<string, unknown> } };
       const { name, arguments: args } = req.params;
 
@@ -196,7 +201,7 @@ class BioRxivServer {
           isError: true,
         };
       }
-    });
+    }));
   }
 
   private ok(data: unknown) {
@@ -302,7 +307,7 @@ class BioRxivServer {
       + `?query=${encodeURIComponent(epQuery)}`
       + `&format=json&pageSize=${pageSize}&resultType=core`;
 
-    const resp = await axios.get(url, { timeout: 15000 });
+    const resp = await axios.get(url, { signal: callSignal(), timeout: 15000 });
     const results = resp.data?.resultList?.result;
     if (!Array.isArray(results) || (!results.length && Number(resp.data.hitCount) > 0)) throw new Error('Invalid Europe PMC response');
 
