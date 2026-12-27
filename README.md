@@ -4,6 +4,8 @@ Find preprints, retrieve version histories and check publication links.
 
 Keep the DOI and version with each result. A preprint and its journal article can differ.
 
+Funder searches retry one temporary network or server failure. The first attempt allows 30 seconds. Both attempts and the retry delay share a 42-second limit. Rate limits and explicit retry instructions are returned to the caller.
+
 ## Connect a client
 
 Use Node.js 26 or later. Run these commands in the repository directory.

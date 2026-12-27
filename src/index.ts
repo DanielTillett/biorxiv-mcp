@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { getFunderPage } from './funder.js';
 import { calls, callSignal } from './call-scope.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -515,7 +516,8 @@ class BioRxivServer {
     const cursor = (args.cursor as number) || 0;
     const limit = (args.limit as number) || 30;
 
-    const resp = await this.api.get(
+    const resp = await getFunderPage(
+      this.api,
       `/funder/${srv}/${dateFrom}/${dateTo}/${rorId}/${cursor}/json`
     );
 
